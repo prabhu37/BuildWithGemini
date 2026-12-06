@@ -130,6 +130,7 @@ class HospitalDatabase:
         self._init_schema()
         self._seed_demo_data()
         self._ensure_evening_slots()
+        self._ensure_tomorrow_slots()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
@@ -655,7 +656,7 @@ class HospitalDatabase:
                     ]
                 for slot_id, slot_time in evening_list:
                     exists = conn.execute(
-                        "SELECT 1 FROM doctor_slots WHERE doctor_id = ? AND slot_time = ?",
+                        "SELECT 1 FROM doctor_slots WHERE doctor_id = ? AND slot_time = ? AND slot_date = 'Today'",
                         (doc_id, slot_time),
                     ).fetchone()
                     if exists:
@@ -681,6 +682,40 @@ class HospitalDatabase:
                         ),
                     )
 
+    def _ensure_tomorrow_slots(self) -> None:
+        """Mirror every doctor's Today schedule into Tomorrow slots (SLT-xxx-TMR) so booking works till Tomorrow."""
+        with _DB_LOCK, self._connect() as conn:
+            today_slots = conn.execute(
+                "SELECT * FROM doctor_slots WHERE LOWER(slot_date) = 'today'"
+            ).fetchall()
+            for s in today_slots:
+                exists = conn.execute(
+                    "SELECT 1 FROM doctor_slots WHERE doctor_id = ? AND slot_time = ? AND LOWER(slot_date) = 'tomorrow'",
+                    (s["doctor_id"], s["slot_time"]),
+                ).fetchone()
+                if exists:
+                    continue
+                tmr_slot_id = f"{s['slot_id']}-TMR"
+                if conn.execute("SELECT 1 FROM doctor_slots WHERE slot_id = ?", (tmr_slot_id,)).fetchone():
+                    tmr_slot_id = f"{s['slot_id']}-{s['doctor_id'][-2:]}-TMR"
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO doctor_slots (
+                        slot_id, doctor_id, doctor_name, department, room_no,
+                        fee_inr, slot_time, slot_date, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Tomorrow', 'AVAILABLE')
+                    """,
+                    (
+                        tmr_slot_id,
+                        s["doctor_id"],
+                        s["doctor_name"],
+                        s["department"],
+                        s["room_no"],
+                        s["fee_inr"],
+                        s["slot_time"],
+                    ),
+                )
+
     # ------------------------------------------------------------------
     # Doctor Roster & Slots DB
     # ------------------------------------------------------------------
@@ -695,7 +730,12 @@ class HospitalDatabase:
                     (d["doctor_id"],),
                 ).fetchall()
                 decorated = [decorate_slot(dict(s), now=now) for s in slots]
-                decorated.sort(key=lambda x: parse_slot_minutes(x["slot_time"]))
+                decorated.sort(
+                    key=lambda x: (
+                        0 if (x.get("slot_date") or "Today").lower() == "today" else 1,
+                        parse_slot_minutes(x["slot_time"]),
+                    )
+                )
                 result.append(
                     {
                         "doctor_id": d["doctor_id"],
@@ -714,6 +754,7 @@ class HospitalDatabase:
         doctor_name: Optional[str] = None,
         department: Optional[str] = None,
         preferred_time: Optional[str] = None,
+        slot_date: Optional[str] = None,
         include_locked: bool = False,
         include_past: bool = False,
     ) -> List[Dict[str, Any]]:
@@ -733,6 +774,12 @@ class HospitalDatabase:
                 norm_time = preferred_time.strip().replace(".", ":")
                 clauses.append("LOWER(slot_time) LIKE LOWER(?)")
                 params.append(f"%{norm_time}%")
+            if slot_date:
+                norm_date = slot_date.strip().lower()
+                if "tom" in norm_date or "tmr" in norm_date:
+                    clauses.append("LOWER(slot_date) = 'tomorrow'")
+                elif "tod" in norm_date:
+                    clauses.append("LOWER(slot_date) = 'today'")
 
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
             rows = conn.execute(
@@ -742,7 +789,13 @@ class HospitalDatabase:
             decorated = [decorate_slot(dict(r), now=now) for r in rows]
             if not include_past:
                 decorated = [s for s in decorated if s["status"] != "PAST"]
-            decorated.sort(key=lambda x: (parse_slot_minutes(x["slot_time"]), x["slot_id"]))
+            decorated.sort(
+                key=lambda x: (
+                    0 if (x.get("slot_date") or "Today").lower() == "today" else 1,
+                    parse_slot_minutes(x["slot_time"]),
+                    x["slot_id"],
+                )
+            )
             return decorated
 
     def upsert_roster_doctors(self, doctors: List[Dict[str, Any]]) -> Tuple[int, int]:
@@ -777,7 +830,7 @@ class HospitalDatabase:
                     suffix = chr(ord("A") + (idx % 26))
                     slot_id = f"SLT-{room_num}{suffix}"
                     existing = conn.execute(
-                        "SELECT slot_id FROM doctor_slots WHERE doctor_id = ? AND slot_time = ?",
+                        "SELECT slot_id FROM doctor_slots WHERE doctor_id = ? AND slot_time = ? AND LOWER(slot_date) = 'today'",
                         (d["doctor_id"], stime),
                     ).fetchone()
                     if existing:
@@ -804,6 +857,7 @@ class HospitalDatabase:
                         ),
                     )
                     slots_count += 1
+        self._ensure_tomorrow_slots()
         return docs_count, slots_count
 
     # ------------------------------------------------------------------

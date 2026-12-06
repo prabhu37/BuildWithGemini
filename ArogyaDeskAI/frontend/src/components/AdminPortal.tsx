@@ -401,6 +401,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <tr key={apt.appointment_id}>
                               <td>
                                 <strong>{apt.slot_time}</strong>
+                                <div className="cell-sub">{apt.slot_date}</div>
                               </td>
                               <td>
                                 <span className="token-mini-badge">{apt.token_number}</span>
@@ -571,7 +572,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="cell-sub">{apt.department}</div>
                           </td>
                           <td>
-                            <strong>{apt.slot_time}</strong>
+                            <strong>
+                              {apt.slot_date} &middot; {apt.slot_time}
+                            </strong>
                             <div className="cell-sub">{apt.room_no}</div>
                           </td>
                           <td>

@@ -3760,3 +3760,52 @@ a:focus-visible {
   color: var(--text-muted);
   line-height: 1.35;
 }
+
+
+/* Today / Tomorrow Date Tab Switcher in Doctors Slot Occupancies */
+.date-tab-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 11px;
+  background: #f1f5f9;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.date-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.date-tab-btn.active {
+  background: var(--bg-surface);
+  color: var(--brand-blue-dark);
+  box-shadow: var(--shadow-sm);
+}
+
+.date-tab-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: var(--text-secondary);
+}
+
+.date-tab-btn.active .date-tab-count {
+  background: var(--slot-green-bg);
+  color: var(--slot-green-text);
+}

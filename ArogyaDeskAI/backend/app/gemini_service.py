@@ -56,6 +56,7 @@ class ParsedPatientIntent(BaseModel):
     doctor_name: Optional[str] = None
     department: Optional[str] = None
     preferred_time: Optional[str] = None
+    slot_date: Optional[str] = None
     wants_to_book: bool = True
 
 
@@ -63,10 +64,22 @@ def _build_roster_context_text() -> str:
     doctors = db.list_doctors()
     lines = []
     for d in doctors:
-        open_times = [s["slot_time"] for s in d["slots"] if s["status"] == "AVAILABLE"]
+        today_open = [
+            s["slot_time"]
+            for s in d["slots"]
+            if s["status"] == "AVAILABLE" and (s.get("slot_date") or "Today").lower() == "today"
+        ]
+        tmr_open = [
+            s["slot_time"]
+            for s in d["slots"]
+            if s["status"] == "AVAILABLE" and (s.get("slot_date") or "Today").lower() == "tomorrow"
+        ]
+        today_str = ", ".join(today_open) if today_open else "No remaining slots today"
+        tmr_str = ", ".join(tmr_open) if tmr_open else "Full"
         lines.append(
-            f"- {d['doctor_name']} ({d['department']}, {d['room_no']}, Fee Rs.{d['fee_inr']}): "
-            f"Upcoming Open Slots: {', '.join(open_times) if open_times else 'NO UPCOMING SLOTS TODAY'}"
+            f"- {d['doctor_name']} ({d['department']}, {d['room_no']}, Fee Rs.{d['fee_inr']}):\n"
+            f"    Today Open: {today_str}\n"
+            f"    Tomorrow Open: {tmr_str}"
         )
     return "\n".join(lines)
 
@@ -97,12 +110,12 @@ def build_live_system_instruction(language: LanguageCode, session_state: Optiona
 Current Hospital Local Time: {current_time_str}
 Active language: {lang_info['short']} ({language}) — naturally understand code-mixed Indian speech (Hinglish, Tanglish, Tenglish, Kanglish, Marathi-English) and ALWAYS reply warmly and concisely in {lang_info['short']}.
 {verified_block}
-LIVE GROUNDED DOCTOR ROSTER (ONLY UPCOMING OPEN SLOTS AFTER {current_time_str} — NEVER OFFER PAST SLOTS):
+LIVE GROUNDED DOCTOR ROSTER (TODAY UPCOMING AFTER {current_time_str} + FULL TOMORROW SCHEDULE UP TO 08:00 PM — NEVER OFFER PAST SLOTS):
 {roster_text}
 
 STRICT VOICE-FIRST BOOKING & CANCELLATION WORKFLOW:
 1. If the patient is not yet verified, call `verify_patient_record` using their phone, UHID (PAT-xxxx), ABHA ID, or name first.
-2. FOR BOOKING: When the patient describes their appointment need, call `check_doctor_availability` to fetch live upcoming open slots from the authoritative roster. NEVER suggest or book a slot whose time has already passed today ({current_time_str}). Offer upcoming open slots (including evening slots up to 08:00 PM). Once the patient chooses a slot verbally, READ BACK the exact Doctor name, Department, Date, Time, Room, and Fee clearly and ask for their verbal confirmation ("Should I confirm this appointment?"). As soon as they confirm, call `book_doctor_appointment`. If it returns SLOT_UNAVAILABLE, apologize and offer the next open time.
+2. FOR BOOKING: You can book OPD appointments for **Today** (only upcoming times after {current_time_str}) AND for **Tomorrow** (all open slots up to 08:00 PM). When the patient describes their need, call `check_doctor_availability` (passing `slot_date="Today"` or `slot_date="Tomorrow"` if specified). NEVER suggest or book a slot whose time has already passed today ({current_time_str}); if Today's slots have ended or are full, proactively offer **Tomorrow's** open slots! Once the patient chooses a slot verbally, READ BACK the exact Doctor name, Department, Date (`Today` or `Tomorrow`), Time, Room, and Fee clearly and ask for their verbal confirmation ("Should I confirm this appointment?"). As soon as they confirm, call `book_doctor_appointment` with that exact `slot_id` (e.g. `SLT-204A-TMR` for Tomorrow). If it returns SLOT_UNAVAILABLE, apologize and offer the next open time.
 3. FOR CANCELLING AN APPOINTMENT: When the patient wants to cancel an appointment (e.g. "cancel my appointment", "cancel pannunga", "appointment radd karo", "cancel cheyandi", "cancel maadi"), call `get_patient_appointments` to inspect their current active bookings. Read back the exact Appointment ID (APT-xxxx), Doctor name, Time, and Token and ask for their verbal confirmation ("Are you sure you want to cancel this appointment?"). Once the patient confirms verbally, call `cancel_doctor_appointment` with that `appointment_id` (and `patient_id`), then clearly confirm aloud in {lang_info['short']} that the appointment is cancelled and the slot has been released.
 4. Speak the verified Appointment ID (APT-xxxx), OPD Queue Token, Doctor name, Time, and Room number aloud clearly in {lang_info['short']}. Only state that WhatsApp confirmation was delivered if the tool response confirms delivery_status == 'DELIVERED' or whatsapp_confirmed == True.
 5. STRICT NON-DIAGNOSTIC GUARDRAIL: NEVER diagnose medical conditions, prescribe medicines, or suggest dosages. If the visitor mentions emergencies (chest pain, breathing difficulty, unconsciousness, severe bleeding), immediately alert front staff and advise urgent triage.
@@ -270,6 +283,32 @@ def _extract_intent_local(utterance: str) -> ParsedPatientIntent:
                 department = dept
                 break
 
+    # Extract preferred date (Today vs Tomorrow across all 6 languages)
+    slot_date: Optional[str] = None
+    if any(
+        k in lowered
+        for k in [
+            "tomorrow",
+            "tmrw",
+            "tommorrow",
+            "naleikku",
+            "naalaikku",
+            "naalai",
+            "நாளை",
+            "kal",
+            "कल",
+            "repu",
+            "రేపు",
+            "naale",
+            "ನಾಳೆ",
+            "udya",
+            "उद्या",
+        ]
+    ):
+        slot_date = "Tomorrow"
+    elif any(k in lowered for k in ["today", "inniku", "indru", "இன்று", "aaj", "आज", "ee roju", "ivattu"]):
+        slot_date = "Today"
+
     # Extract preferred time e.g., 11:30, 10:30 AM, 4:00 PM
     preferred_time = None
     time_match = re.search(r"\b(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\b", lowered)
@@ -325,6 +364,7 @@ def _extract_intent_local(utterance: str) -> ParsedPatientIntent:
         doctor_name=doctor_name,
         department=department,
         preferred_time=preferred_time,
+        slot_date=slot_date,
         wants_to_book=not only_checking and not wants_cancel,
     )
 
@@ -572,14 +612,15 @@ def handle_reception_turn(
             language=language,
         )
 
-    # 4. Tool 2: Check Doctor Availability if doctor/dept/time provided
+    # 4. Tool 2: Check Doctor Availability if doctor/dept/time/date provided
     avail_res: Optional[Dict[str, Any]] = None
-    if any([parsed.doctor_name, parsed.department, parsed.preferred_time]):
+    if any([parsed.doctor_name, parsed.department, parsed.preferred_time, parsed.slot_date]):
         avail_res = session_manager.check_doctor_availability(
             session_id=session_id,
             doctor_name=parsed.doctor_name,
             department=parsed.department,
             preferred_time=parsed.preferred_time,
+            slot_date=parsed.slot_date,
         )
 
     # 5. Tool 3 + Tool 4 + Tool 5: Atomic Booking + Localized WhatsApp + NABH Audit
@@ -723,14 +764,15 @@ def _build_gemini_live_tools():
                 ),
                 types.FunctionDeclaration(
                     name="check_doctor_availability",
-                    description="Query live grounded hospital doctor roster for open OPD slots.",
+                    description="Query live grounded hospital doctor roster for open OPD slots for Today (upcoming) and Tomorrow (all slots up to 8:00 PM).",
                     behavior="NON_BLOCKING",
                     parameters={
                         "type": "OBJECT",
                         "properties": {
                             "doctor_name": {"type": "STRING", "description": "Doctor name e.g. Dr. Priya Menon"},
                             "department": {"type": "STRING", "description": "Department e.g. Cardiology, Orthopedics, ENT"},
-                            "preferred_time": {"type": "STRING", "description": "Preferred time e.g. 11:30 AM"},
+                            "preferred_time": {"type": "STRING", "description": "Preferred time e.g. 11:30 AM or 06:30 PM"},
+                            "slot_date": {"type": "STRING", "description": "Target date: 'Today' or 'Tomorrow'"},
                         },
                     },
                 ),
@@ -828,6 +870,7 @@ def _execute_live_tool_call(
             doctor_name=fn_args.get("doctor_name"),
             department=fn_args.get("department"),
             preferred_time=fn_args.get("preferred_time"),
+            slot_date=fn_args.get("slot_date"),
         )
     if fn_name == "book_doctor_appointment":
         return session_manager.book_doctor_appointment(

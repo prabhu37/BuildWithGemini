@@ -342,15 +342,40 @@ def test_current_time_past_slot_enforcement_and_evening_slots_till_8pm() -> None
     from datetime import datetime
     from app.db import decorate_slot, is_slot_in_past, parse_slot_minutes
 
-    # Verify all 7 doctors have evening slots up to 08:00 PM in chronological order
+    # Verify all 7 doctors have evening slots up to 08:00 PM for BOTH Today & Tomorrow in chronological order
     docs_res = client.get("/api/roster/doctors").json()
     docs = docs_res["doctors"]
     assert len(docs) == 7
     for doc in docs:
-        times = [s["slot_time"] for s in doc["slots"]]
-        assert "08:00 PM" in times, f"{doc['doctor_name']} missing 08:00 PM slot"
-        mins = [parse_slot_minutes(t) for t in times]
-        assert mins == sorted(mins), f"{doc['doctor_name']} slots not sorted chronologically"
+        today_slots = [s for s in doc["slots"] if s["slot_date"] == "Today"]
+        tmr_slots = [s for s in doc["slots"] if s["slot_date"] == "Tomorrow"]
+        assert len(today_slots) >= 7
+        assert len(tmr_slots) == len(today_slots)
+        today_times = [s["slot_time"] for s in today_slots]
+        tmr_times = [s["slot_time"] for s in tmr_slots]
+        assert "08:00 PM" in today_times, f"{doc['doctor_name']} missing Today 08:00 PM slot"
+        assert "08:00 PM" in tmr_times, f"{doc['doctor_name']} missing Tomorrow 08:00 PM slot"
+        assert [parse_slot_minutes(t) for t in today_times] == sorted(parse_slot_minutes(t) for t in today_times)
+        assert [parse_slot_minutes(t) for t in tmr_times] == sorted(parse_slot_minutes(t) for t in tmr_times)
+
+    # Verify Tomorrow slots are NEVER marked past even late at night (10:30 PM)
+    late_night = datetime(2026, 12, 6, 22, 30, 0)
+    assert is_slot_in_past("10:30 AM", "Today", now=late_night, enforce_current_time=True) is True
+    assert is_slot_in_past("10:30 AM", "Tomorrow", now=late_night, enforce_current_time=True) is False
+
+    # Verify conversational booking for Tomorrow ("naleikku" / "tomorrow")
+    tmr_turn = client.post(
+        "/api/agent/turn",
+        json={
+            "session_id": "tmr-booking-test",
+            "language": "ta-IN",
+            "utterance": "Naan Lakshmi, phone 9840112412. Dr. Priya-ku tomorrow 10:30 AM appointment venum.",
+            "reset_session": True,
+        },
+    ).json()
+    assert tmr_turn["intent"] == "booking_confirmed"
+    assert tmr_turn["session_state"]["booked_appointment"]["slot_date"] == "Tomorrow"
+    assert tmr_turn["session_state"]["booked_appointment"]["slot_time"] == "10:30 AM"
 
     # Verify current-time past detection at 6:05 PM local time
     fake_now = datetime(2026, 12, 6, 18, 5, 0)

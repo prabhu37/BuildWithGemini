@@ -404,6 +404,7 @@ def tool_check_availability(req: CheckAvailabilityRequest) -> Dict[str, Any]:
         doctor_name=req.doctor_name,
         department=req.department,
         preferred_time=req.preferred_time,
+        slot_date=req.slot_date,
     )
 
 

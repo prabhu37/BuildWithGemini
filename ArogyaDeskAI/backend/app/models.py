@@ -180,6 +180,7 @@ class CheckAvailabilityRequest(BaseModel):
     doctor_name: Optional[str] = None
     department: Optional[str] = None
     preferred_time: Optional[str] = None
+    slot_date: Optional[str] = None
 
 
 class BookAppointmentRequest(BaseModel):

@@ -256,28 +256,36 @@ class ReceptionSessionManager:
         doctor_name: Optional[str] = None,
         department: Optional[str] = None,
         preferred_time: Optional[str] = None,
+        slot_date: Optional[str] = None,
     ) -> Dict[str, Any]:
         state = self.get_or_create(session_id)
         open_slots = self.db.query_available_slots(
             doctor_name=doctor_name,
             department=department,
             preferred_time=preferred_time,
+            slot_date=slot_date,
         )
 
-        # If exact preferred time is locked or unavailable, return all remaining slots for that doctor/dept
+        # If exact preferred time/date is locked or passed, return remaining open slots (including Tomorrow)
         fallback_used = False
         if not open_slots and (doctor_name or department):
             open_slots = self.db.query_available_slots(
                 doctor_name=doctor_name,
                 department=department,
+                slot_date=slot_date,
             )
+            if not open_slots and slot_date:
+                open_slots = self.db.query_available_slots(
+                    doctor_name=doctor_name,
+                    department=department,
+                )
             fallback_used = True
 
         if not open_slots:
             return {
                 "available": False,
                 "slots": [],
-                "message": "No open OPD slots found matching that request.",
+                "message": "No open OPD slots found for Today or Tomorrow matching that request.",
             }
 
         top_slot = DoctorSlot(**open_slots[0])
@@ -285,9 +293,9 @@ class ReceptionSessionManager:
         if state.stage in ("GREETING", "PATIENT_VERIFIED"):
             state.stage = "SLOTS_CHECKED"
 
-        summary = f"{top_slot.doctor_name} {top_slot.slot_time} slot available ({top_slot.room_no})"
+        summary = f"{top_slot.doctor_name} {top_slot.slot_date} {top_slot.slot_time} slot available ({top_slot.room_no})"
         if fallback_used and preferred_time:
-            summary = f"Requested {preferred_time} full; next open: {top_slot.doctor_name} {top_slot.slot_time}"
+            summary = f"Requested {preferred_time} unavailable; next open: {top_slot.doctor_name} {top_slot.slot_date} {top_slot.slot_time}"
 
         action = ActionExecutionRecord(
             tool_name="check_doctor_availability()",
@@ -302,7 +310,7 @@ class ReceptionSessionManager:
         return {
             "available": True,
             "recommended_slot": top_slot.model_dump(),
-            "open_slots": open_slots[:6],
+            "open_slots": open_slots[:12],
             "fallback_used": fallback_used,
             "action": action.model_dump(),
         }

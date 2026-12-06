@@ -158,7 +158,7 @@ class GCPAccessTokenManager:
             "project_id": self._effective_project_id(),
             "token_ready": False,
         }
-        if not configured:
+        if not configured and not verify_token:
             return status
 
         if verify_token:
@@ -167,6 +167,7 @@ class GCPAccessTokenManager:
                 token_str = str(tok.get("access_token") or "")
                 status.update(
                     {
+                        "configured": True,
                         "auth_type": tok.get("auth_type"),
                         "account": tok.get("account"),
                         "project_id": tok.get("project_id"),

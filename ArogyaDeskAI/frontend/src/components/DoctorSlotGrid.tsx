@@ -39,6 +39,8 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
   searchQuery = '',
 }) => {
   const [selectedDept, setSelectedDept] = useState<string>('All');
+  const [selectedDate, setSelectedDate] = useState<'Today' | 'Tomorrow'>('Today');
+  const [userPickedDate, setUserPickedDate] = useState(false);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
   // Re-evaluate past slots automatically every 30 seconds as wall-clock time advances
@@ -52,6 +54,29 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
     hour: '2-digit',
     minute: '2-digit',
   });
+
+  // Compute open counts per day so tabs show Today (N open) | Tomorrow (N open)
+  const dayCounts = useMemo(() => {
+    let todayOpen = 0;
+    let tomorrowOpen = 0;
+    for (const d of doctors) {
+      for (const s of d.slots) {
+        const eff = getEffectiveSlotStatus(s, nowMinutes);
+        if (eff === 'AVAILABLE') {
+          if ((s.slot_date || 'Today').toLowerCase() === 'tomorrow') tomorrowOpen += 1;
+          else todayOpen += 1;
+        }
+      }
+    }
+    return { todayOpen, tomorrowOpen };
+  }, [doctors, nowMinutes]);
+
+  // If all Today slots have ended (e.g., after 8 PM), default smoothly to Tomorrow unless admin clicked Today
+  useEffect(() => {
+    if (!userPickedDate && doctors.length > 0 && dayCounts.todayOpen === 0 && dayCounts.tomorrowOpen > 0) {
+      setSelectedDate('Tomorrow');
+    }
+  }, [dayCounts.todayOpen, dayCounts.tomorrowOpen, doctors.length, userPickedDate]);
 
   const departments = useMemo(() => {
     const unique = Array.from(new Set(doctors.map((d) => d.department)));
@@ -83,6 +108,8 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
     let past = 0;
     for (const d of doctors) {
       for (const s of d.slots) {
+        const sDate = (s.slot_date || 'Today').toLowerCase();
+        if (sDate !== selectedDate.toLowerCase()) continue;
         const eff = getEffectiveSlotStatus(s, nowMinutes);
         if (eff === 'LOCKED') booked += 1;
         else if (eff === 'PAST') past += 1;
@@ -90,7 +117,7 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
       }
     }
     return { total: available + booked + past, available, booked, past };
-  }, [doctors, nowMinutes]);
+  }, [doctors, nowMinutes, selectedDate]);
 
   return (
     <section className={`slot-grid-panel ${mode === 'patient' ? 'mode-patient' : 'mode-admin'}`}>
@@ -102,9 +129,35 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
           </div>
           <p className="slot-grid-subtitle">
             {mode === 'patient'
-              ? `Live schedule till 8:00 PM (now ${currentTimeLabel}). Say your doctor & upcoming time aloud to book.`
-              : `Authoritative HMIS slot inventory till 8:00 PM (now ${currentTimeLabel}), synced live with Patient Reception.`}
+              ? `Live schedule for Today & Tomorrow till 8:00 PM (now ${currentTimeLabel}). Say your doctor, date & time aloud to book.`
+              : `Authoritative HMIS slot inventory for Today & Tomorrow till 8:00 PM (now ${currentTimeLabel}).`}
           </p>
+        </div>
+        <div className="date-tab-toggle" role="tablist" aria-label="Select schedule date">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedDate === 'Today'}
+            className={`date-tab-btn ${selectedDate === 'Today' ? 'active' : ''}`}
+            onClick={() => {
+              setUserPickedDate(true);
+              setSelectedDate('Today');
+            }}
+          >
+            Today <span className="date-tab-count">{dayCounts.todayOpen} open</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedDate === 'Tomorrow'}
+            className={`date-tab-btn ${selectedDate === 'Tomorrow' ? 'active' : ''}`}
+            onClick={() => {
+              setUserPickedDate(true);
+              setSelectedDate('Tomorrow');
+            }}
+          >
+            Tomorrow <span className="date-tab-count">{dayCounts.tomorrowOpen} open</span>
+          </button>
         </div>
       </header>
 
@@ -150,9 +203,9 @@ export const DoctorSlotGrid: React.FC<DoctorSlotGridProps> = ({
       {/* Doctor Cards */}
       <div className="doctor-availability-list">
         {filteredDoctors.map((doc) => {
-          const sortedSlots = [...doc.slots].sort(
-            (a, b) => parseSlotMinutes(a.slot_time) - parseSlotMinutes(b.slot_time)
-          );
+          const sortedSlots = doc.slots
+            .filter((s) => (s.slot_date || 'Today').toLowerCase() === selectedDate.toLowerCase())
+            .sort((a, b) => parseSlotMinutes(a.slot_time) - parseSlotMinutes(b.slot_time));
           const totalCount = sortedSlots.length;
           const bookedCount = sortedSlots.filter((s) => getEffectiveSlotStatus(s, nowMinutes) === 'LOCKED').length;
           const pastCount = sortedSlots.filter((s) => getEffectiveSlotStatus(s, nowMinutes) === 'PAST').length;
