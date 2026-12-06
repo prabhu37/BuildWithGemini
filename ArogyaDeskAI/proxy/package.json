@@ -1,0 +1,15 @@
+{
+  "name": "arogyadesk-vertex-proxy",
+  "version": "1.0.0",
+  "description": "Node.js 20 SSRF-Hardened Vertex AI / Gemini 3.8 Live Bidirectional Proxy for ArogyaDesk AI",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/security.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
